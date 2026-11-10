@@ -1,0 +1,90 @@
+name: gitops-bump
+
+# Reusable workflow. Writes the new image DIGEST into one environment's overlay in the GitOps repository, through a pull request.
+# Git stays the single record of what should run. The environment's ArgoCD hub reads Git and deploys.
+# Authenticates as a GitHub App (short-lived token), not a personal token.
+
+on:
+  workflow_call:
+    inputs:
+      gitops-repo:
+        description: owner/name of the GitOps repository
+        type: string
+        required: true
+      overlay-path:
+        description: Folder of the overlay to change, for example overlays/dev
+        type: string
+        required: true
+      image:
+        description: Registry and repository, no tag, as written in the manifest
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
+      environment-label:
+        description: dev, stage or prod
+        type: string
+        required: true
+      app-id:
+        description: Id of the GitHub App allowed to write to the GitOps repository
+        type: string
+        required: true
+    secrets:
+      app-private-key:
+        required: true
+
+permissions: {}
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+        with:
+          app-id: ${{ inputs.app-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ inputs.gitops-repo }}
+          token: ${{ steps.token.outputs.token }}
+          persist-credentials: true
+
+      - name: Set the image digest in the overlay
+        working-directory: ${{ inputs.overlay-path }}
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "digest must be sha256:<64 hex>." >&2; exit 1; }
+          kustomize edit set image "${IMAGE}=${IMAGE}@${DIGEST}"
+
+      - name: Open a pull request; lower environments merge themselves once checks pass
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          ENV_LABEL: ${{ inputs.environment-label }}
+          DIGEST: ${{ inputs.digest }}
+          OVERLAY: ${{ inputs.overlay-path }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          git config user.name "gitops-bump[bot]"
+          git config user.email "gitops-bump@users.noreply.github.com"
+          BRANCH="bump/${ENV_LABEL}-${DIGEST:7:12}"
+          git switch -c "$BRANCH"
+          git add "$OVERLAY"
+          git diff --cached --quiet && { echo "Nothing to change."; exit 0; }
+          git commit -m "deploy(${ENV_LABEL}): ${IMAGE##*/} ${DIGEST:0:19}"
+          git push origin "$BRANCH"
+          URL="$(gh pr create --title "deploy(${ENV_LABEL}): ${IMAGE##*/} ${DIGEST:0:19}" \
+                  --body "Automated image bump. Digest: ${DIGEST}" --base main --head "$BRANCH")"
+          echo "PR: $URL" >> "$GITHUB_STEP_SUMMARY"
+          # Prod stays a human merge under a change request. Dev and stage merge when required checks pass.
+          if [[ "$ENV_LABEL" != "prod" ]]; then
+            gh pr merge "$URL" --auto --squash
+          fi

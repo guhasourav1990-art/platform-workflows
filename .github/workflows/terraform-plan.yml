@@ -1,0 +1,105 @@
+name: terraform-plan
+
+# Reusable workflow. Plans one environment and SAVES the plan, so the exact reviewed plan can be applied later.
+# Caller job must grant:  permissions: { id-token: write, contents: read }
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder with the stack, for example envs/dev
+        type: string
+        required: true
+      environment-label:
+        description: dev, stage or prod. Used in names and summaries.
+        type: string
+        required: true
+      role-arn:
+        description: Role the pipeline assumes through OIDC in the target account
+        type: string
+        required: true
+      aws-region:
+        type: string
+        default: us-east-1
+      run-checkov:
+        description: Scan the stack for insecure settings
+        type: boolean
+        default: true
+      plan-retention-days:
+        description: Saved plans go stale; keep them briefly so an old plan cannot be applied
+        type: number
+        default: 3
+    outputs:
+      artifact-name:
+        description: Name of the artifact holding the saved plan
+        value: ${{ jobs.plan.outputs.artifact-name }}
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      artifact-name: ${{ steps.meta.outputs.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: tf-plan-${{ inputs.environment-label }}
+
+      - name: Format and validate
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
+
+      - name: Security scan
+        if: ${{ inputs.run-checkov }}
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          pip install --quiet checkov
+          checkov -d . --quiet --compact --framework terraform
+
+      - name: Plan and save it
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          terraform plan -input=false -lock-timeout=5m -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Show the plan in the run summary
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          ENV_LABEL: ${{ inputs.environment-label }}
+        run: |
+          {
+            echo "### Plan for ${ENV_LABEL}"
+            echo '```'
+            head -c 60000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - id: meta
+        run: echo "name=tfplan-${{ inputs.environment-label }}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
+      # A plan file can contain sensitive values. Artifacts are readable by anyone with read access to the repository.
+      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: |
+            ${{ inputs.working-directory }}/tfplan
+            ${{ inputs.working-directory }}/plan.txt
+          retention-days: ${{ inputs.plan-retention-days }}
+          if-no-files-found: error

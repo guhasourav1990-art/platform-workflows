@@ -1,0 +1,68 @@
+# Copy into an INFRASTRUCTURE repository as .github/workflows/terraform.yml
+# Pull request: plan dev, stage and prod so reviewers see production impact first.
+# Merge to main: apply dev, then stage, using the plans made on the merge commit.
+# Prod: separate manual workflow (terraform-prod.yml) with a change request.
+# Every value is a placeholder.
+
+name: terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  plan-dev:
+    permissions: { id-token: write, contents: read }
+    uses: YOUR_ORG/platform-workflows/.github/workflows/terraform-plan.yml@v1
+    with:
+      working-directory: envs/dev
+      environment-label: dev
+      role-arn: arn:aws:iam::111111111111:role/TerraformPipeline
+
+  plan-stage:
+    permissions: { id-token: write, contents: read }
+    uses: YOUR_ORG/platform-workflows/.github/workflows/terraform-plan.yml@v1
+    with:
+      working-directory: envs/stage
+      environment-label: stage
+      role-arn: arn:aws:iam::222222222222:role/TerraformPipeline
+
+  # Prod is planned on every pull request (read-only) so its impact is visible. It is never applied from here.
+  plan-prod:
+    permissions: { id-token: write, contents: read }
+    uses: YOUR_ORG/platform-workflows/.github/workflows/terraform-plan.yml@v1
+    with:
+      working-directory: envs/prod
+      environment-label: prod
+      role-arn: arn:aws:iam::333333333333:role/TerraformPlanReadOnly
+
+  apply-dev:
+    if: github.event_name == 'push'
+    needs: [plan-dev]
+    permissions: { id-token: write, contents: read, actions: read }
+    uses: YOUR_ORG/platform-workflows/.github/workflows/terraform-apply.yml@v1
+    with:
+      working-directory: envs/dev
+      environment-label: dev
+      github-environment: dev
+      role-arn: arn:aws:iam::111111111111:role/TerraformPipeline
+      ref: ${{ github.sha }}
+      plan-artifact-name: ${{ needs.plan-dev.outputs.artifact-name }}
+      plan-run-id: ${{ github.run_id }}
+
+  apply-stage:
+    if: github.event_name == 'push'
+    needs: [plan-stage, apply-dev]
+    permissions: { id-token: write, contents: read, actions: read }
+    uses: YOUR_ORG/platform-workflows/.github/workflows/terraform-apply.yml@v1
+    with:
+      working-directory: envs/stage
+      environment-label: stage
+      github-environment: stage
+      role-arn: arn:aws:iam::222222222222:role/TerraformPipeline
+      ref: ${{ github.sha }}
+      plan-artifact-name: ${{ needs.plan-stage.outputs.artifact-name }}
+      plan-run-id: ${{ github.run_id }}

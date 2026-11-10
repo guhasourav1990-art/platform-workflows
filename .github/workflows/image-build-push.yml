@@ -1,0 +1,101 @@
+name: image-build-push
+
+# Reusable workflow. Build ONCE, push to the DEV registry, scan, and sign.
+# The signature is the proof that the image passed the scan: promotion refuses unsigned images.
+# Caller job must grant:  permissions: { id-token: write, contents: read }
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        description: Repository name inside the registry, for example orders-service
+        type: string
+        required: true
+      registry:
+        description: Dev registry host, for example 111111111111.dkr.ecr.us-east-1.amazonaws.com
+        type: string
+        required: true
+      role-arn:
+        description: Role in the dev platform account that may push images
+        type: string
+        required: true
+      aws-region:
+        type: string
+        default: us-east-1
+      context:
+        type: string
+        default: .
+      dockerfile:
+        type: string
+        default: Dockerfile
+      severity:
+        description: Scan fails at these severities
+        type: string
+        default: HIGH,CRITICAL
+    outputs:
+      digest:
+        description: Image digest, sha256:...
+        value: ${{ jobs.build.outputs.digest }}
+      image:
+        description: Registry and repository, without tag or digest
+        value: ${{ jobs.build.outputs.image }}
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - id: meta
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          NAME: ${{ inputs.image-name }}
+        run: echo "image=${REGISTRY}/${NAME}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: image-build
+
+      - uses: aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076 # v2.0.1
+
+      - uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
+
+      # Tag is the commit, immutable in the registry. Deployments use the digest, never the tag.
+      - id: push
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:sha-${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Scan the pushed image
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da # v3.7.0
+
+      # Keyless signing: the signature is tied to this workflow's identity, no key to store or leak.
+      - name: Sign the digest
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

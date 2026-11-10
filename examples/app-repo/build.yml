@@ -1,0 +1,37 @@
+# Copy into an APPLICATION repository as .github/workflows/build.yml
+# On merge to main: build once, scan, sign, push to the dev registry, then open a pull request that sets the digest in the GitOps repo.
+# Every value below is a placeholder.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  image:
+    permissions:
+      id-token: write
+      contents: read
+    uses: YOUR_ORG/platform-workflows/.github/workflows/image-build-push.yml@v1
+    with:
+      image-name: orders-service
+      registry: 111111111111.dkr.ecr.us-east-1.amazonaws.com
+      role-arn: arn:aws:iam::111111111111:role/ImagePush-orders-service
+
+  deploy-dev:
+    needs: image
+    permissions:
+      contents: read
+    uses: YOUR_ORG/platform-workflows/.github/workflows/gitops-bump.yml@v1
+    with:
+      gitops-repo: YOUR_ORG/gitops
+      overlay-path: overlays/dev
+      image: ${{ needs.image.outputs.image }}
+      digest: ${{ needs.image.outputs.digest }}
+      environment-label: dev
+      app-id: "123456"
+    secrets:
+      app-private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}

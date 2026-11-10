@@ -1,0 +1,132 @@
+name: image-promote
+
+# Reusable workflow. Promote = COPY the same image, by digest, from one environment's registry to the next.
+# Steps: verify the signature at the source, copy with signatures, verify the digest is identical at the destination.
+# Caller job must grant:  permissions: { id-token: write, contents: read }
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        type: string
+        required: true
+      digest:
+        description: sha256:... of the image to promote. Never a tag.
+        type: string
+        required: true
+      source-registry:
+        type: string
+        required: true
+      source-role-arn:
+        description: Role that may read from the source registry
+        type: string
+        required: true
+      dest-registry:
+        type: string
+        required: true
+      dest-role-arn:
+        description: Role that may push to the destination registry
+        type: string
+        required: true
+      dest-label:
+        description: stage or prod. Tag written at the destination.
+        type: string
+        required: true
+      github-environment:
+        description: GitHub environment (required reviewers go here for prod)
+        type: string
+        required: true
+      signer-identity-regexp:
+        description: Who must have signed the image. Example, the build workflow of the platform-workflows repo.
+        type: string
+        required: true
+      change-request:
+        description: Mandatory when dest-label is prod, for example CHG0012345
+        type: string
+        default: ""
+      aws-region:
+        type: string
+        default: us-east-1
+
+permissions: {}
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.github-environment }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Check inputs
+        env:
+          DIGEST: ${{ inputs.digest }}
+          DEST: ${{ inputs.dest-label }}
+          CR: ${{ inputs.change-request }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "digest must be sha256:<64 hex>, not a tag." >&2; exit 1; }
+          if [[ "$DEST" == "prod" && ! "$CR" =~ ^CHG[0-9]{6,}$ ]]; then
+            echo "Promotion to prod needs a change request id like CHG0012345." >&2
+            exit 1
+          fi
+
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da # v3.7.0
+
+      # Log in to the source, then to the destination. Both logins stay in the Docker config for the copy.
+      - uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ inputs.source-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: promote-read
+      - name: Log in to the source registry
+        env:
+          REGISTRY: ${{ inputs.source-registry }}
+          REGION: ${{ inputs.aws-region }}
+        run: aws ecr get-login-password --region "$REGION" | crane auth login "$REGISTRY" --username AWS --password-stdin
+
+      - uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ inputs.dest-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: promote-write
+      - name: Log in to the destination registry
+        env:
+          REGISTRY: ${{ inputs.dest-registry }}
+          REGION: ${{ inputs.aws-region }}
+        run: aws ecr get-login-password --region "$REGION" | crane auth login "$REGISTRY" --username AWS --password-stdin
+
+      - name: Verify the signature at the source
+        env:
+          SRC: ${{ inputs.source-registry }}/${{ inputs.image-name }}@${{ inputs.digest }}
+          IDENTITY: ${{ inputs.signer-identity-regexp }}
+        run: |
+          cosign verify "$SRC" \
+            --certificate-identity-regexp "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+
+      # cosign copy moves the image together with its signatures and attestations.
+      - name: Copy by digest
+        env:
+          SRC: ${{ inputs.source-registry }}/${{ inputs.image-name }}@${{ inputs.digest }}
+          DST: ${{ inputs.dest-registry }}/${{ inputs.image-name }}:${{ inputs.dest-label }}-${{ github.run_number }}
+        run: cosign copy "$SRC" "$DST"
+
+      - name: Prove the digest is identical at the destination
+        env:
+          DST: ${{ inputs.dest-registry }}/${{ inputs.image-name }}:${{ inputs.dest-label }}-${{ github.run_number }}
+          WANT: ${{ inputs.digest }}
+        run: |
+          GOT="$(crane digest "$DST")"
+          if [[ "$GOT" != "$WANT" ]]; then
+            echo "Digest mismatch: wanted $WANT, destination has $GOT" >&2
+            exit 1
+          fi
+          {
+            echo "### Promotion record"
+            echo "- image: ${{ inputs.image-name }}"
+            echo "- digest: $GOT"
+            echo "- to: ${{ inputs.dest-label }}"
+            echo "- by: ${{ github.actor }}"
+            echo "- change request: ${{ inputs.change-request }}"
+          } >> "$GITHUB_STEP_SUMMARY"

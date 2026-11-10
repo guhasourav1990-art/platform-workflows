@@ -1,0 +1,57 @@
+# Copy into an APPLICATION repository as .github/workflows/promote.yml
+# A human starts this run after testing in the lower environment. Prod needs a change request id and approval from the protected environment.
+
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "sha256:... of the image tested in the lower environment"
+        required: true
+      target:
+        description: "stage or prod"
+        required: true
+        type: choice
+        options: [stage, prod]
+      change-request:
+        description: "Required for prod, for example CHG0012345"
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  promote:
+    permissions:
+      id-token: write
+      contents: read
+    uses: YOUR_ORG/platform-workflows/.github/workflows/image-promote.yml@v1
+    with:
+      image-name: orders-service
+      digest: ${{ inputs.digest }}
+      # stage copies from dev; prod copies from stage. Placeholder account ids.
+      source-registry: ${{ inputs.target == 'prod' && '222222222222.dkr.ecr.us-east-1.amazonaws.com' || '111111111111.dkr.ecr.us-east-1.amazonaws.com' }}
+      source-role-arn: ${{ inputs.target == 'prod' && 'arn:aws:iam::222222222222:role/ImageRead' || 'arn:aws:iam::111111111111:role/ImageRead' }}
+      dest-registry: ${{ inputs.target == 'prod' && '333333333333.dkr.ecr.us-east-1.amazonaws.com' || '222222222222.dkr.ecr.us-east-1.amazonaws.com' }}
+      dest-role-arn: ${{ inputs.target == 'prod' && 'arn:aws:iam::333333333333:role/ImagePush-orders-service' || 'arn:aws:iam::222222222222:role/ImagePush-orders-service' }}
+      dest-label: ${{ inputs.target }}
+      github-environment: ${{ inputs.target }}
+      signer-identity-regexp: ^https://github.com/YOUR_ORG/platform-workflows/.github/workflows/image-build-push.yml@refs/tags/v1.*$
+      change-request: ${{ inputs.change-request }}
+
+  deploy:
+    needs: promote
+    permissions:
+      contents: read
+    uses: YOUR_ORG/platform-workflows/.github/workflows/gitops-bump.yml@v1
+    with:
+      gitops-repo: YOUR_ORG/gitops
+      overlay-path: overlays/${{ inputs.target }}
+      # In real use the destination registry host is used here; shown shortened for readability.
+      image: ${{ inputs.target == 'prod' && '333333333333.dkr.ecr.us-east-1.amazonaws.com/orders-service' || '222222222222.dkr.ecr.us-east-1.amazonaws.com/orders-service' }}
+      digest: ${{ inputs.digest }}
+      environment-label: ${{ inputs.target }}
+      app-id: "123456"
+    secrets:
+      app-private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
