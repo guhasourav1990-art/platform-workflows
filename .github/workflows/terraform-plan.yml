@@ -29,6 +29,10 @@ on:
         description: Saved plans go stale; keep them briefly so an old plan cannot be applied
         type: number
         default: 3
+    secrets:
+      modules-token:
+        description: Optional read-only token, needed only while the module repository is private
+        required: false
     outputs:
       artifact-name:
         description: Name of the artifact holding the saved plan
@@ -58,6 +62,15 @@ jobs:
           role-to-assume: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
           role-session-name: tf-plan-${{ inputs.environment-label }}
+
+      # Only while modules live in a private repository. The token is masked and never written to a file in the repo.
+      - name: Allow fetching private modules
+        env:
+          MODULES_TOKEN: ${{ secrets.modules-token }}
+        run: |
+          if [[ -n "$MODULES_TOKEN" ]]; then
+            git config --global url."https://x-access-token:${MODULES_TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
 
       - name: Format and validate
         working-directory: ${{ inputs.working-directory }}

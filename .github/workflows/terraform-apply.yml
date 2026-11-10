@@ -39,6 +39,10 @@ on:
         description: Change request id. Mandatory for prod, for example CHG0012345.
         type: string
         default: ""
+    secrets:
+      modules-token:
+        description: Optional read-only token, needed only while the module repository is private
+        required: false
 
 permissions: {}
 
@@ -88,6 +92,14 @@ jobs:
           role-to-assume: ${{ inputs.role-arn }}
           aws-region: ${{ inputs.aws-region }}
           role-session-name: tf-apply-${{ inputs.environment-label }}
+
+      - name: Allow fetching private modules
+        env:
+          MODULES_TOKEN: ${{ secrets.modules-token }}
+        run: |
+          if [[ -n "$MODULES_TOKEN" ]]; then
+            git config --global url."https://x-access-token:${MODULES_TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
 
       - name: Apply the saved plan
         working-directory: ${{ inputs.working-directory }}

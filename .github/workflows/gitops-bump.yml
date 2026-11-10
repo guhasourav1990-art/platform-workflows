@@ -12,11 +12,15 @@ on:
         type: string
         required: true
       overlay-path:
-        description: Folder of the overlay to change, for example overlays/dev
+        description: Folder of the overlay to change, for example products/orders/api/overlays/dev
+        type: string
+        required: true
+      image-name:
+        description: Logical image name used in the manifests, for example orders/api
         type: string
         required: true
       image:
-        description: Registry and repository, no tag, as written in the manifest
+        description: Registry and repository the digest lives in, no tag, for example 111111111111.dkr.ecr.us-east-1.amazonaws.com/orders/api
         type: string
         required: true
       digest:
@@ -59,11 +63,13 @@ jobs:
       - name: Set the image digest in the overlay
         working-directory: ${{ inputs.overlay-path }}
         env:
+          LOGICAL: ${{ inputs.image-name }}
           IMAGE: ${{ inputs.image }}
           DIGEST: ${{ inputs.digest }}
         run: |
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "digest must be sha256:<64 hex>." >&2; exit 1; }
-          kustomize edit set image "${IMAGE}=${IMAGE}@${DIGEST}"
+          # The manifests use a logical name; the overlay maps it to the real registry path and digest.
+          kustomize edit set image "${LOGICAL}=${IMAGE}@${DIGEST}"
 
       - name: Open a pull request; lower environments merge themselves once checks pass
         env:

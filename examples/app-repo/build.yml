@@ -17,7 +17,7 @@ jobs:
       contents: read
     uses: YOUR_ORG/platform-workflows/.github/workflows/image-build-push.yml@v1
     with:
-      image-name: orders-service
+      image-name: orders/api
       registry: 111111111111.dkr.ecr.us-east-1.amazonaws.com
       role-arn: arn:aws:iam::111111111111:role/ImagePush-orders-service
 
@@ -27,8 +27,9 @@ jobs:
       contents: read
     uses: YOUR_ORG/platform-workflows/.github/workflows/gitops-bump.yml@v1
     with:
-      gitops-repo: YOUR_ORG/gitops
-      overlay-path: overlays/dev
+      gitops-repo: YOUR_ORG/gitops-apps
+      overlay-path: products/orders/api/overlays/dev
+      image-name: orders/api
       image: ${{ needs.image.outputs.image }}
       digest: ${{ needs.image.outputs.digest }}
       environment-label: dev
