@@ -90,7 +90,7 @@ Copy a file from [`examples/`](examples) into your repo and change the placehold
 | Claim | Evidence | State |
 |---|---|---|
 | Workflow files are valid YAML | parsed locally | ✅ |
-| Workflows lint clean with `actionlint` | tool not installed here | 🎯 not run |
+| Workflows lint clean with `actionlint` | [ci workflow](https://github.com/guhasourav1990-art/platform-workflows/actions/workflows/ci.yml) on every change | ✅ run locally (v1.7.4); in CI from this PR |
 | Third-party actions pinned to real commit SHAs | resolved from the upstream tags | ✅ |
 | Workflows have run on GitHub against a real AWS account | none | 🎯 not done, not claimed |
 | Saved-plan apply, digest copy and signature verification work end to end | none | 🎯 designed, untested |
